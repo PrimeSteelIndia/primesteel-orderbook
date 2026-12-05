@@ -1940,9 +1940,10 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if path.startswith("/api/"):
-                ip = self._client_ip()
-                if not _rate_limiter.is_allowed(ip, "api", max_requests=120, window_seconds=60):
-                    raise ApiError("Rate limit exceeded. Please wait a moment.", 429)
+                if not (self._is_worker() or self._is_admin()):
+                    ip = self._client_ip()
+                    if not _rate_limiter.is_allowed(ip, "api", max_requests=300, window_seconds=60):
+                        raise ApiError("Rate limit exceeded. Please wait a moment.", 429)
                 return self._api_get(path, query)
             return self._static(path)
         except ApiError as exc:
@@ -1966,9 +1967,10 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path.startswith("/api/"):
-                ip = self._client_ip()
-                if not _rate_limiter.is_allowed(ip, "api", max_requests=120, window_seconds=60):
-                    raise ApiError("Rate limit exceeded. Please wait a moment.", 429)
+                if not (self._is_worker() or self._is_admin()):
+                    ip = self._client_ip()
+                    if not _rate_limiter.is_allowed(ip, "api", max_requests=300, window_seconds=60):
+                        raise ApiError("Rate limit exceeded. Please wait a moment.", 429)
                 return self._api_post(path)
             raise ApiError("Not found", 404)
         except ApiError as exc:
