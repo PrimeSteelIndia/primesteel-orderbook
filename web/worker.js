@@ -439,9 +439,13 @@ function calcItemEntry(item, entryQty, entryUnit, customRate = null) {
     feet = pcs * lengthPerPc;
   }
 
-  // Amount follows the weight. If an item somehow has no weight information at
-  // all, fall back to the old unit-times-rate maths so the line is not zero.
-  const amount = weight > 0 ? weight * rate : mainQty * rate;
+  // Amount follows main_unit only:
+  //   main_u === 'kg'  -> weight * rate
+  //   main_u === 'pcs' -> mainQty * rate (pcs * rate)
+  //   other main_unit  -> mainQty * rate
+  const amount = mainU === 'kg'
+    ? (weight > 0 ? weight * rate : mainQty * rate)
+    : (mainQty * rate);
 
   // Format preview string
   const parts = [];
@@ -1508,6 +1512,15 @@ async function renderOrder(orderId) {
   paintOrder(order);
 }
 
+function orderLineAmount(l, w = null) {
+  const mu = (l.main_unit || 'kg').toLowerCase();
+  const rate = Number(l.rate) || 0;
+  if (mu === 'pcs') return (Number(l.pcs) || 0) * rate;
+  if (mu !== 'kg' && mu !== '') return (Number(l.qty || l.pcs) || 0) * rate;
+  const useW = w !== null ? (Number(w) || 0) : (l.actual_weight !== null && l.actual_weight !== undefined ? Number(l.actual_weight) : (Number(l.est_weight) || 0));
+  return useW * rate;
+}
+
 function paintOrder(order) {
   const weighed = order.status === 'WEIGHED';
   const lines = order.lines_detail;
@@ -1545,7 +1558,7 @@ function paintOrder(order) {
           <div class="wl-top">
             <div class="wl-name">${esc(l.name)}
               ${l.narration ? `<div style="font-size:12px;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;padding:2px 6px;border-radius:4px;margin-top:2px;display:inline-block">Note: ${esc(l.narration)}</div>` : ''}
-              <div class="wl-sub">${l.pcs} pcs · ${unitQty(l.qty, l.unit)} · ${money(l.rate)}/kg</div>
+              <div class="wl-sub">${l.pcs} pcs · ${unitQty(l.qty, l.unit)} · ${money(l.rate)}/${esc(l.main_unit || 'kg')}</div>
             </div>
             <button class="btn btn-sm btn-ghost" data-change-weight="${l.id}" style="color:#1b3554;font-size:12px">${icon('edit', 'i i-sm')} Change weight</button>
           </div>
@@ -1600,7 +1613,7 @@ function paintOrder(order) {
           <div class="wl-top">
             <div class="wl-name">${esc(l.name)}
               ${l.narration ? `<div style="font-size:12px;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;padding:2px 6px;border-radius:4px;margin-top:2px;display:inline-block">Note: ${esc(l.narration)}</div>` : ''}
-              <div class="wl-sub">${l.pcs} pcs · ${unitQty(l.qty, l.unit)} · est ${kg(l.est_weight, 1)} · ${money(l.rate)}/kg</div>
+              <div class="wl-sub">${l.pcs} pcs · ${unitQty(l.qty, l.unit)} · est ${kg(l.est_weight, 1)} · ${money(l.rate)}/${esc(l.main_unit || 'kg')}</div>
             </div>
             <span class="pill pill-muted tabular">est ${money(l.est_amount)}</span>
           </div>
@@ -1625,9 +1638,10 @@ function paintOrder(order) {
       const raw = S.weights[l.id];
       const w = raw === undefined || raw === '' ? 0 : Number(raw) || 0;
       totalW += w;
-      totalA += w * l.rate;
+      const amt = orderLineAmount(l, w);
+      totalA += amt;
       const amtEl = view.querySelector(`[data-line-amt="${l.id}"]`);
-      if (amtEl) amtEl.textContent = w ? money(w * l.rate) : '';
+      if (amtEl) amtEl.textContent = w ? money(amt) : '';
       const box = view.querySelector(`[data-line="${l.id}"]`);
       if (box) box.classList.toggle('done', w > 0);
     });
@@ -1728,14 +1742,14 @@ function openFixWeightSheet(order, lineId) {
 
   const { sheet, close } = openSheet({
     title: `Change weight: ${line.name}`,
-    sub: `${line.pcs} pcs · Current: ${kg(line.actual_weight, 2)} · ${money(line.rate)}/kg`,
+    sub: `${line.pcs} pcs · Current: ${kg(line.actual_weight, 2)} · ${money(line.rate)}/${esc(line.main_unit || 'kg')}`,
     body: `
       <div class="field" style="margin-top:8px;margin-bottom:12px">
         <label for="corrWeightInput">Correct scale weight (kg)</label>
         <input class="input" id="corrWeightInput" inputmode="decimal" value="${currentWeight}" placeholder="0.00" style="font-size:22px;font-weight:700">
       </div>
       <div class="estimate-box" id="corrAmtBox">
-        <div><div class="k">New line amount</div><div class="v" id="newAmtVal">${money(currentWeight * line.rate)}</div></div>
+        <div><div class="k">New line amount</div><div class="v" id="newAmtVal">${money(orderLineAmount(line, currentWeight))}</div></div>
       </div>
       <div class="sheet-actions">
         <button class="btn btn-block" data-x>Cancel</button>
@@ -1749,7 +1763,7 @@ function openFixWeightSheet(order, lineId) {
 
       inp.addEventListener('input', () => {
         const val = parseFloat(inp.value) || 0;
-        $('#newAmtVal', node).textContent = money(val * line.rate);
+        $('#newAmtVal', node).textContent = money(orderLineAmount(line, val));
       });
 
       $('#saveWeightBtn', node).addEventListener('click', async () => {

@@ -468,8 +468,11 @@ function renderCart() {
 
   if (list) {
     list.innerHTML = CS.cart.map(line => {
-      const lineWeight = line.pcs * line.weight_per_pc;
-      const lineAmount = lineWeight * line.rate;
+      const mu = (line.main_unit || 'kg').toLowerCase();
+      const lineWeight = line.pcs * (line.weight_per_pc || 0);
+      const lineAmount = mu === 'pcs'
+        ? line.pcs * line.rate
+        : (lineWeight > 0 ? lineWeight * line.rate : line.pcs * line.rate);
       totalPcs += line.pcs;
       totalWeight += lineWeight;
       totalAmount += lineAmount;
@@ -479,7 +482,7 @@ function renderCart() {
           <div class="cart-line-info">
             <div class="cart-line-name" title="${esc(line.name)}">${esc(line.name)}</div>
             <div class="cart-line-sub">
-              <span>₹${line.rate.toFixed(2)}/kg</span>
+              <span>₹${line.rate.toFixed(2)}/${esc(mu)}</span>
               <span>·</span>
               <span>~${lineWeight.toFixed(1)} kg</span>
               <span>·</span>

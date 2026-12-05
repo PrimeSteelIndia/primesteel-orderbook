@@ -134,9 +134,18 @@ def order_workbook(order: dict, settings: dict) -> bytes:
             return float(act_w)
         return float(l.get("est_weight") or 0.0)
 
+    def _line_amount(l: dict, wt: float) -> float:
+        mu = (l.get("main_unit") or "kg").lower()
+        rate = float(l.get("rate") or 0.0)
+        if mu == "pcs":
+            return round((l.get("pcs") or 0) * rate, 2)
+        if mu not in ("kg", ""):
+            return round(float(l.get("qty") or l.get("pcs") or 0) * rate, 2)
+        return round(wt * rate, 2)
+
     for idx, line in enumerate(order["lines_detail"], start=1):
         w = _line_weight(line)
-        amount = round(w * line["rate"], 2)
+        amount = _line_amount(line, w)
         name_disp = line["name"]
         if line.get("narration"):
             name_disp = f"{name_disp} ({line['narration']})"
@@ -176,7 +185,7 @@ def order_workbook(order: dict, settings: dict) -> bytes:
     ws.cell(row=total_row, column=1).alignment = Alignment(horizontal="right")
     pcs_total = sum(l["pcs"] for l in order["lines_detail"])
     w_total = sum(_line_weight(l) for l in order["lines_detail"])
-    a_total = sum(_line_weight(l) * l["rate"] for l in order["lines_detail"])
+    a_total = sum(_line_amount(l, _line_weight(l)) for l in order["lines_detail"])
     totals = [None, None, pcs_total, round(w_total, 3), None, None, round(a_total, 2)]
     for col, val in enumerate(totals, start=1):
         c = ws.cell(row=total_row, column=col, value=val)
@@ -306,9 +315,16 @@ def master_workbook(orders: list[dict], settings: dict) -> bytes:
             name_disp = line["name"]
             if line.get("narration"):
                 name_disp = f"{name_disp} ({line['narration']})"
+            mu = (line.get("main_unit") or "kg").lower()
+            if mu == "pcs":
+                act_amt = round((line.get("pcs") or 0) * float(line["rate"]), 2)
+            elif mu not in ("kg", ""):
+                act_amt = round(float(line.get("qty") or line.get("pcs") or 0) * float(line["rate"]), 2)
+            else:
+                act_amt = round(act * line["rate"], 2)
             vals = [o["order_no"], dt.strftime("%d-%m-%Y"), o["customer_name"] or "Walk-in",
                     name_disp, line["pcs"], line["weight_per_pc"], line["rate"],
-                    line["est_weight"], act, line["est_amount"], round(act * line["rate"], 2)]
+                    line["est_weight"], act, line["est_amount"], act_amt]
             for i, v in enumerate(vals, start=1):
                 c = ls.cell(row=r, column=i, value=v)
                 c.font = Font(size=10)
@@ -390,16 +406,26 @@ def order_csv(order: dict, settings: dict) -> str:
             return float(act_w)
         return float(l.get("est_weight") or 0.0)
 
+    def _line_amount_csv(l: dict, wt: float) -> float:
+        mu = (l.get("main_unit") or "kg").lower()
+        rate = float(l.get("rate") or 0.0)
+        if mu == "pcs":
+            return round((l.get("pcs") or 0) * rate, 2)
+        if mu not in ("kg", ""):
+            return round(float(l.get("qty") or l.get("pcs") or 0) * rate, 2)
+        return round(wt * rate, 2)
+
     for idx, line in enumerate(order["lines_detail"], start=1):
         wt = _line_weight(line)
+        amt = _line_amount_csv(line, wt)
         name_disp = line["name"]
         if line.get("narration"):
             name_disp = f"{name_disp} ({line['narration']})"
         w.writerow([idx, name_disp, line["pcs"], f"{wt:.3f}",
                     f"{(wt / line['pcs'] if line['pcs'] else 0):.3f}",
-                    f"{line['rate']:.2f}", f"{wt * line['rate']:.2f}"])
+                    f"{line['rate']:.2f}", f"{amt:.2f}"])
     tw = sum(_line_weight(l) for l in order["lines_detail"])
-    ta = sum(_line_weight(l) * l["rate"] for l in order["lines_detail"])
+    ta = sum(_line_amount_csv(l, _line_weight(l)) for l in order["lines_detail"])
     w.writerow(["", "TOTAL", sum(l["pcs"] for l in order["lines_detail"]), f"{tw:.3f}", "", "", f"{ta:.2f}"])
     return out.getvalue()
 

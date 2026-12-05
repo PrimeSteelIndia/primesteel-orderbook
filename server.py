@@ -296,6 +296,7 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
         ("order_lines", "entry_qty", "REAL NOT NULL DEFAULT 0"),
         ("order_lines", "unit", "TEXT NOT NULL DEFAULT 'pcs'"),
         ("order_lines", "qty", "REAL NOT NULL DEFAULT 0"),
+        ("order_lines", "main_unit", "TEXT NOT NULL DEFAULT ''"),
     ]
     for table, col, typedef in migrations:
         try:
@@ -599,8 +600,14 @@ def resolve_quantity(item: sqlite3.Row | dict, entry_qty: float, entry_unit: str
     elif weight_per_pc > 0:
         calc_weight = main_qty * weight_per_pc
 
-    # 5. Amount follows the weight.
-    est_amount = calc_weight * rate if calc_weight > 0 else main_qty * rate
+    # 5. Amount follows main_unit only:
+    #    - main_u == 'kg'  -> calc_weight * rate
+    #    - main_u == 'pcs' -> pcs (main_qty) * rate
+    #    - other main_unit -> main_qty * rate
+    if main_u == "kg":
+        est_amount = (calc_weight if calc_weight > 0 else main_qty) * rate
+    else:
+        est_amount = main_qty * rate
 
 
     # 6. Derive length in feet
@@ -631,6 +638,46 @@ def resolve_quantity(item: sqlite3.Row | dict, entry_qty: float, entry_unit: str
     }
 
 
+def _line_main_unit(conn: sqlite3.Connection, l: sqlite3.Row) -> str:
+    keys = l.keys()
+    mu = norm_unit(l["main_unit"]) if "main_unit" in keys and l["main_unit"] else ""
+    if mu:
+        return mu
+    # Fallback for older order_lines saved before main_unit was stored on order_lines
+    item_id = l["item_id"] if "item_id" in keys else None
+    if item_id is not None:
+        r = conn.execute("SELECT main_unit FROM items WHERE id=?", (item_id,)).fetchone()
+        if r and r["main_unit"]:
+            return norm_unit(r["main_unit"])
+    name = l["name"] if "name" in keys else ""
+    if name:
+        r = conn.execute("SELECT main_unit FROM items WHERE norm=?", (norm_name(name),)).fetchone()
+        if r and r["main_unit"]:
+            return norm_unit(r["main_unit"])
+    return "kg"
+
+
+def _calc_line_amounts(main_u: str, pcs: float, qty: float, unit: str, est_w: float, act_w: float | None, rate: float) -> tuple[float, float]:
+    """Compute (est_amount, actual_amount) honoring line main_unit ('kg', 'pcs', 'feet', etc.)."""
+    if main_u == "pcs":
+        est_a = money(pcs * rate)
+        act_a = money(pcs * rate) if act_w is not None else 0.0
+        return est_a, act_a
+    if main_u not in ("kg", ""):
+        est_a = money((qty if qty > 0 else pcs) * rate)
+        act_a = money((qty if qty > 0 else pcs) * rate) if act_w is not None else 0.0
+        return est_a, act_a
+    # Default: priced per kg
+    if est_w > 0:
+        est_a = money(est_w * rate)
+    elif unit == "pcs":
+        est_a = money(pcs * rate)
+    else:
+        est_a = money(qty * rate)
+    act_a = money(float(act_w) * rate) if act_w is not None else 0.0
+    return est_a, act_a
+
+
 def _fetch_order_impl(conn: sqlite3.Connection, order_id: str) -> dict | None:
     row = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
     if not row:
@@ -648,19 +695,10 @@ def _fetch_order_impl(conn: sqlite3.Connection, order_id: str) -> dict | None:
         est_w = weight(pcs * w_per_pc) if w_per_pc > 0 else 0.0
         unit = l["unit"] if "unit" in keys and l["unit"] else "pcs"
         qty = l["qty"] if "qty" in keys and l["qty"] else float(pcs)
-
-        if est_w > 0:
-            est_a = money(est_w * rate)
-        elif unit == "pcs":
-            est_a = money(pcs * rate)
-        else:
-            est_a = money(qty * rate)
+        main_u = _line_main_unit(conn, l)
 
         act_w = l["actual_weight"]
-        if act_w is not None:
-            act_a = money(act_w * rate)
-        else:
-            act_a = 0.0
+        est_a, act_a = _calc_line_amounts(main_u, float(pcs), float(qty), unit, est_w, act_w, rate)
 
         lines_detail.append({
             "id": l["id"],
@@ -671,6 +709,7 @@ def _fetch_order_impl(conn: sqlite3.Connection, order_id: str) -> dict | None:
             "pcs": pcs,
             "weight_per_pc": w_per_pc,
             "rate": rate,
+            "main_unit": main_u,
             "est_weight": est_w,
             "est_amount": est_a,
             "actual_weight": act_w,
@@ -718,21 +757,17 @@ def recalc_order_totals(conn: sqlite3.Connection, order_id: str) -> None:
         u = l["unit"] if "unit" in keys and l["unit"] else "pcs"
 
         line_est_w = weight(pcs * w_per_pc) if w_per_pc > 0 else 0.0
-        if line_est_w > 0:
-            line_est_a = money(line_est_w * rate)
-        elif u == "pcs":
-            line_est_a = money(pcs * rate)
-        else:
-            line_est_a = money(qty * rate)
+        main_u = _line_main_unit(conn, l)
+        act = l["actual_weight"]
+        line_est_a, line_act_a = _calc_line_amounts(main_u, pcs, qty, u, line_est_w, act, rate)
 
         est_w += line_est_w
         est_a += line_est_a
 
-        act = l["actual_weight"]
         if act is not None:
             has_any_act = True
             act_w += float(act)
-            act_a += float(act) * rate
+            act_a += line_act_a
         else:
             all_weighed = False
 
@@ -834,12 +869,13 @@ def create_order(payload: dict) -> dict:
             conn.execute(
                 """INSERT INTO order_lines (id, order_id, line_no, item_id, name, category,
                        pcs, weight_per_pc, rate, actual_weight,
-                       narration, entry_unit, entry_qty, unit, qty)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       narration, entry_unit, entry_qty, unit, qty, main_unit)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     str(uuid.uuid4()), order_id, line_no, item["id"], item["name"],
                     item["category"], res["pcs"], item["weight_per_pc"], item["rate"], act_w,
                     narration, res["entry_unit"], res["entry_qty"], res["unit"], res["qty"],
+                    res["main_unit"],
                 ),
             )
 
@@ -960,12 +996,13 @@ def update_order(order_id: str, payload: dict) -> dict:
                 conn.execute(
                     """INSERT INTO order_lines (id, order_id, line_no, item_id, name, category,
                            pcs, weight_per_pc, rate, actual_weight,
-                           narration, entry_unit, entry_qty, unit, qty)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           narration, entry_unit, entry_qty, unit, qty, main_unit)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         str(line.get("id") or uuid.uuid4()), order_id, idx, item_dict["id"], item_dict["name"],
                         item_dict["category"], res["pcs"], item_dict["weight_per_pc"], item_dict["rate"], act_w,
                         narration, res["entry_unit"], res["entry_qty"], res["unit"], res["qty"],
+                        res["main_unit"],
                     ),
                 )
 
@@ -1075,12 +1112,13 @@ def add_order_line(order_id: str, line_data: dict) -> dict:
         conn.execute(
             """INSERT INTO order_lines (id, order_id, line_no, item_id, name, category,
                    pcs, weight_per_pc, rate, actual_weight,
-                   narration, entry_unit, entry_qty, unit, qty)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   narration, entry_unit, entry_qty, unit, qty, main_unit)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 line_id, order_id, line_no, item["id"], item["name"],
                 item["category"], res["pcs"], item["weight_per_pc"], item["rate"], act_w,
                 narration, res["entry_unit"], res["entry_qty"], res["unit"], res["qty"],
+                res["main_unit"],
             ),
         )
 
@@ -1131,6 +1169,47 @@ def delete_order(order_id: str) -> bool:
         conn.close()
     log_event("order.deleted", order_id)
     return True
+
+
+def delete_orders_bulk(ids: list[str] | None = None, from_date: str | None = None, to_date: str | None = None) -> dict:
+    conn = db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if ids:
+            clean_ids = [str(x).strip() for x in ids if str(x).strip()]
+            if not clean_ids:
+                raise ValueError("No order IDs selected.")
+            placeholders = ",".join("?" for _ in clean_ids)
+            cur = conn.execute(f"DELETE FROM orders WHERE id IN ({placeholders})", clean_ids)
+            deleted = cur.rowcount
+            conn.commit()
+            log_event("orders.deleted_bulk", f"count={deleted}")
+            return {"ok": True, "deleted": deleted}
+
+        if from_date or to_date:
+            f_str = (from_date or to_date or "").strip()
+            t_str = (to_date or from_date or "").strip()
+            try:
+                dt_start = datetime.strptime(f_str, "%Y-%m-%d").replace(hour=0, minute=0, second=0, microsecond=0)
+                dt_end = datetime.strptime(t_str, "%Y-%m-%d").replace(hour=23, minute=59, second=59, microsecond=999000)
+            except ValueError as exc:
+                raise ValueError("Invalid date format (expected YYYY-MM-DD).") from exc
+            if dt_end < dt_start:
+                raise ValueError("End date must be on or after start date.")
+            start_ms = int(dt_start.timestamp() * 1000)
+            end_ms = int(dt_end.timestamp() * 1000)
+            cur = conn.execute("DELETE FROM orders WHERE created_at>=? AND created_at<=?", (start_ms, end_ms))
+            deleted = cur.rowcount
+            conn.commit()
+            log_event("orders.deleted_date", f"{f_str}..{t_str} count={deleted}")
+            return {"ok": True, "deleted": deleted}
+
+        raise ValueError("Provide order IDs or a date range.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def delete_item(item_id: int, hard: bool = False) -> dict:
@@ -2311,6 +2390,17 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
             log_event("order.reopened", m.group(1))
             return self._json({"order": get_order(m.group(1))})
+
+        if path == "/api/orders/delete-bulk":
+            self._require_admin()
+            body = self._body()
+            return self._json(
+                delete_orders_bulk(
+                    ids=body.get("ids"),
+                    from_date=body.get("from_date"),
+                    to_date=body.get("to_date"),
+                )
+            )
 
         m = re.fullmatch(r"/api/orders/([0-9a-fA-F-]+)/delete", path)
         if m:

@@ -31,18 +31,21 @@ function estimateFromCart() {
   const rows = [];
   let totalWeight = 0, totalAmount = 0, totalPcs = 0;
   for (const line of S.cart) {
-    const item = itemById(line.item_id);
+    const item = typeof resolveLineItem === 'function' ? resolveLineItem(line) : itemById(line.item_id);
     if (!item) continue;
     const entryQty = line.entry_qty !== undefined ? line.entry_qty : (line.qty || line.pcs);
     const entryUnit = line.entry_unit || line.unit || 'pcs';
-    const calc = calcItemEntry(item, entryQty, entryUnit);
+    const customRate = (line.rate !== undefined && line.rate !== null) ? Number(line.rate) : null;
+    const calc = calcItemEntry(item, entryQty, entryUnit, customRate);
     const wPerPc = calc.pcs > 0 ? calc.weight / calc.pcs : 0;
+    const effRate = customRate !== null && !isNaN(customRate) ? customRate : (Number(item.rate) || 0);
     rows.push({
       name: item.name,
       pcs: calc.pcs,
       weight_per_pc: wPerPc,
       weight: calc.weight,
-      rate: Number(item.rate) || 0,
+      rate: effRate,
+      main_unit: item.main_unit || 'kg',
       amount: calc.amount,
     });
     totalWeight += calc.weight;
@@ -72,7 +75,12 @@ function estimateFromOrder(order) {
     const hasLineAct = l.actual_weight !== null && l.actual_weight !== undefined && l.actual_weight !== '' && !isNaN(Number(l.actual_weight)) && Number(l.actual_weight) > 0;
     const weighed = hasLineAct || (singleLine && orderAct > 0) || (order.status === 'WEIGHED' && l.actual_weight !== null);
     const weight = hasLineAct ? Number(l.actual_weight) : ((singleLine && orderAct > 0) ? orderAct : (l.actual_weight !== null && l.actual_weight !== undefined ? Number(l.actual_weight) : (l.est_weight != null ? Number(l.est_weight) : 0)));
-    const amount = weighed ? (weight * (l.rate || 0)) : (l.est_amount || (weight * (l.rate || 0)));
+    const mu = (l.main_unit || 'kg').toLowerCase();
+    const rateVal = Number(l.rate) || 0;
+    let amount;
+    if (mu === 'pcs') amount = (Number(l.pcs) || 0) * rateVal;
+    else if (mu !== 'kg' && mu !== '') amount = (Number(l.qty || l.pcs) || 0) * rateVal;
+    else amount = weighed ? (weight * rateVal) : (l.est_amount || (weight * rateVal));
     const realWpp = (weighed && l.pcs > 0 && weight > 0)
       ? (weight / l.pcs)
       : (l.weight_per_pc || (l.pcs > 0 && weight > 0 ? weight / l.pcs : 0));
@@ -81,7 +89,8 @@ function estimateFromOrder(order) {
       pcs: l.pcs,
       weight_per_pc: realWpp,
       weight,
-      rate: l.rate || 0,
+      rate: rateVal,
+      main_unit: mu,
       amount,
       weighed,
     };
@@ -135,7 +144,7 @@ function drawEstimate(data, opts = {}) {
         { key: 'pcs', label: 'Qty', align: 'right', w: 82 },
         { key: 'wpp', label: 'Wt/pc', align: 'right', w: 96 },
         { key: 'weight', label: 'Weight', align: 'right', w: 108 },
-        { key: 'rate', label: 'Rate/kg', align: 'right', w: 104 },
+        { key: 'rate', label: 'Rate', align: 'right', w: 104 },
         { key: 'amount', label: 'Amount', align: 'right', w: 132 },
       ]
     : [

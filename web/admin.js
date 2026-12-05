@@ -11,6 +11,7 @@ const A = {
   filter: 'ALL',
   range: 'today',
   q: '',
+  selectedOrders: new Set(),
   itemQuery: '',
   itemCategory: '',
   customerQuery: '',
@@ -148,6 +149,8 @@ function renderOrdersShell() {
         <p id="ordersSub">Loading…</p>
       </div>
       <div class="actions">
+        <button class="btn btn-sm btn-danger hidden" id="delSelectedBtn">${icon('trash', 'i i-sm')} Delete selected (<span id="selCount">0</span>)</button>
+        <button class="btn btn-sm" id="delByDateBtn">${icon('trash', 'i i-sm')} Delete by date</button>
         <button class="btn btn-sm" id="refreshBtn">${icon('refresh', 'i i-sm')} Refresh</button>
         <button class="btn btn-sm btn-primary" id="exportAllBtn">${icon('download', 'i i-sm')} Export weighed orders</button>
       </div>
@@ -181,6 +184,8 @@ function renderOrdersShell() {
 
   $('#refreshBtn').addEventListener('click', () => refreshAll());
   $('#exportAllBtn').addEventListener('click', exportAll);
+  $('#delSelectedBtn').addEventListener('click', deleteSelectedOrders);
+  $('#delByDateBtn').addEventListener('click', openDeleteByDate);
   $('#filterSeg').addEventListener('click', e => {
     const b = e.target.closest('[data-f]');
     if (!b) return;
@@ -272,9 +277,130 @@ function visibleOrders() {
   });
 }
 
+function updateSelectedBar() {
+  const btn = $('#delSelectedBtn');
+  const cnt = $('#selCount');
+  if (!btn || !cnt) return;
+  const n = A.selectedOrders.size;
+  cnt.textContent = String(n);
+  btn.classList.toggle('hidden', n === 0);
+}
+
+async function deleteSelectedOrders() {
+  const ids = Array.from(A.selectedOrders);
+  if (!ids.length) return;
+  if (!confirm(`Delete ${ids.length} selected order${ids.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
+  const btn = $('#delSelectedBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/orders/delete-bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    A.selectedOrders.clear();
+    updateSelectedBar();
+    toast(`Deleted ${res.deleted} order${res.deleted === 1 ? '' : 's'}`, 'success');
+    refreshAll();
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openDeleteByDate() {
+  const today = new Date();
+  const yyyy = today.getFullYear();
+  const mm = String(today.getMonth() + 1).padStart(2, '0');
+  const dd = String(today.getDate()).padStart(2, '0');
+  const defDate = `${yyyy}-${mm}-${dd}`;
+
+  const { sheet, close } = openSheet({
+    title: 'Delete orders by date',
+    sub: 'Delete all bills created within a date range. This cannot be undone.',
+    body: `
+      <div class="row" style="gap:12px;margin-bottom:12px">
+        <div class="field" style="flex:1">
+          <label for="delFromDate">From date</label>
+          <input class="input" id="delFromDate" type="date" value="${defDate}">
+        </div>
+        <div class="field" style="flex:1">
+          <label for="delToDate">To date</label>
+          <input class="input" id="delToDate" type="date" value="${defDate}">
+        </div>
+      </div>
+      <div class="note-box warn" id="delDateCount" style="margin-bottom:14px">
+        <span>Calculating matching orders…</span>
+      </div>
+      <div class="sheet-actions">
+        <button class="btn btn-block" data-x>Cancel</button>
+        <button class="btn btn-danger btn-block" id="delDateGo">Delete matching orders</button>
+      </div>`,
+    onMount(node) {
+      node.querySelector('[data-x]').addEventListener('click', close);
+      const fromInp = $('#delFromDate', node);
+      const toInp = $('#delToDate', node);
+      const countEl = $('#delDateCount', node);
+      const goBtn = $('#delDateGo', node);
+
+      const updateCount = () => {
+        const f = fromInp.value;
+        const t = toInp.value || f;
+        if (!f) {
+          countEl.innerHTML = '<span>Pick a start date.</span>';
+          goBtn.disabled = true;
+          return;
+        }
+        const start = new Date(f + 'T00:00:00').getTime();
+        const end = new Date(t + 'T23:59:59.999').getTime();
+        if (end < start) {
+          countEl.innerHTML = '<span>End date must be on or after start date.</span>';
+          goBtn.disabled = true;
+          return;
+        }
+        const matches = A.orders.filter(o => o.created_at >= start && o.created_at <= end);
+        countEl.innerHTML = `<span><b>${matches.length}</b> order${matches.length === 1 ? '' : 's'} found between <b>${esc(f)}</b> and <b>${esc(t)}</b>.</span>`;
+        goBtn.disabled = matches.length === 0;
+      };
+
+      fromInp.addEventListener('change', updateCount);
+      toInp.addEventListener('change', updateCount);
+      updateCount();
+
+      goBtn.addEventListener('click', async () => {
+        const f = fromInp.value;
+        const t = toInp.value || f;
+        if (!confirm(`Permanently delete ALL orders from ${f} to ${t}?`)) return;
+        goBtn.disabled = true;
+        goBtn.textContent = 'Deleting…';
+        try {
+          const res = await api('/api/orders/delete-bulk', {
+            method: 'POST',
+            body: JSON.stringify({ from_date: f, to_date: t }),
+          });
+          A.selectedOrders.clear();
+          updateSelectedBar();
+          close();
+          toast(`Deleted ${res.deleted} order${res.deleted === 1 ? '' : 's'}`, 'success');
+          refreshAll();
+        } catch (err) {
+          toast(err.message, 'error');
+          goBtn.disabled = false;
+          goBtn.textContent = 'Delete matching orders';
+        }
+      });
+    },
+  });
+}
+
 function paintOrders() {
   const wrap = $('#ordersTable');
   if (!wrap) return;
+  const validIds = new Set(A.orders.map(o => o.id));
+  for (const id of A.selectedOrders) {
+    if (!validIds.has(id)) A.selectedOrders.delete(id);
+  }
+  updateSelectedBar();
   const list = visibleOrders();
 
   if (!list.length) {
@@ -286,10 +412,14 @@ function paintOrders() {
     return;
   }
 
+  const allChecked = list.length > 0 && list.every(o => A.selectedOrders.has(o.id));
   wrap.innerHTML = `
     <table class="data">
       <thead>
         <tr>
+          <th style="width:36px;text-align:center">
+            <input type="checkbox" id="selAllOrders" ${allChecked ? 'checked' : ''} aria-label="Select all visible orders" style="width:16px;height:16px;cursor:pointer">
+          </th>
           <th>Order</th>
           <th class="hide-sm">Time</th>
           <th>Customer</th>
@@ -306,7 +436,11 @@ function paintOrders() {
         ${list.map(o => {
           const open = o.status === 'OPEN';
           const diff = o.status === 'WEIGHED' ? o.actual_amount - o.est_amount : 0;
+          const checked = A.selectedOrders.has(o.id);
           return `<tr class="clickable" data-order="${o.id}">
+            <td style="text-align:center">
+              <input type="checkbox" data-sel-order="${o.id}" ${checked ? 'checked' : ''} aria-label="Select ${esc(o.order_no)}" style="width:16px;height:16px;cursor:pointer">
+            </td>
             <td class="name">${esc(o.order_no)}<span class="sub">${o.lines} item${o.lines === 1 ? '' : 's'}${o.worker ? ' · ' + esc(o.worker) : ''}</span></td>
             <td class="hide-sm">${clockTime(o.created_at)}<span class="sub">${dayLabel(o.created_at)}</span></td>
             <td>${esc(o.customer_name || 'Walk-in')}${o.customer_phone ? `<span class="sub">${esc(o.customer_phone)}</span>` : ''}</td>
@@ -326,9 +460,27 @@ function paintOrders() {
       </tbody>
     </table>`;
 
+  const selAll = $('#selAllOrders');
+  if (selAll) {
+    selAll.addEventListener('change', () => {
+      if (selAll.checked) list.forEach(o => A.selectedOrders.add(o.id));
+      else list.forEach(o => A.selectedOrders.delete(o.id));
+      paintOrders();
+    });
+  }
+  wrap.querySelectorAll('[data-sel-order]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      if (cb.checked) A.selectedOrders.add(cb.dataset.selOrder);
+      else A.selectedOrders.delete(cb.dataset.selOrder);
+      updateSelectedBar();
+      const allBox = $('#selAllOrders');
+      if (allBox) allBox.checked = list.length > 0 && list.every(o => A.selectedOrders.has(o.id));
+    });
+  });
+
   wrap.querySelectorAll('tr[data-order]').forEach(tr => {
     tr.addEventListener('click', e => {
-      if (e.target.closest('[data-excel]') || e.target.closest('[data-del-order]')) return;
+      if (e.target.closest('[data-excel]') || e.target.closest('[data-del-order]') || e.target.closest('[data-sel-order]')) return;
       openOrderDrawer(tr.dataset.order);
     });
   });
@@ -412,12 +564,16 @@ async function openOrderDrawer(orderId) {
         const entryInfo = l.entry_unit && l.entry_unit !== 'pcs'
           ? `${l.entry_qty} ${l.entry_unit} (${l.pcs} pcs)`
           : `${l.pcs} pcs`;
+        const mu = (l.main_unit || 'kg').toLowerCase();
+        const lineAmt = mu === 'pcs'
+          ? (l.pcs || 0) * (l.rate || 0)
+          : (mu !== 'kg' && mu !== '' ? (l.qty || l.pcs || 0) * (l.rate || 0) : w * (l.rate || 0));
         return `<div class="dline">
           <div class="dline-top">
             <span class="dline-name">${esc(l.name)}</span>
-            <span class="dline-amt">${money(w * l.rate)}</span>
+            <span class="dline-amt">${money(lineAmt)}</span>
           </div>
-          <div class="dline-sub">${entryInfo} · ${kg(w, 2)} ${isWeighedLine ? 'actual' : 'estimated'} · ${money(l.rate)}/kg
+          <div class="dline-sub">${entryInfo} · ${kg(w, 2)} ${isWeighedLine ? 'actual' : 'estimated'} · ${money(l.rate)}/${esc(mu)}
             ${isWeighedLine && l.est_weight && Math.abs(w - l.est_weight) >= 0.05 ? ` · est was ${kg(l.est_weight, 2)}` : ''}</div>
           ${l.narration ? `<div style="font-size:12px;color:#0c6b47;font-style:italic;margin-top:4px;display:flex;align-items:center;gap:4px">
             ${icon('edit', 'i i-sm')} Note: “${esc(l.narration)}”</div>` : ''}
@@ -543,9 +699,14 @@ function openFixWeightAdmin(order, lineId, closeDrawer) {
   if (!line) return;
   const currentWeight = (line.actual_weight !== null && line.actual_weight !== undefined && line.actual_weight !== '') ? Number(line.actual_weight) : (line.est_weight || 0);
 
+  const mu = (line.main_unit || 'kg').toLowerCase();
+  const calcLineAmt = (wVal) => mu === 'pcs'
+    ? (line.pcs || 0) * (line.rate || 0)
+    : (mu !== 'kg' && mu !== '' ? (line.qty || line.pcs || 0) * (line.rate || 0) : wVal * (line.rate || 0));
+
   const { sheet, close } = openSheet({
     title: `Change weight: ${line.name}`,
-    sub: `${line.pcs} pcs · Current: ${kg(currentWeight, 2)} · ${money(line.rate)}/kg`,
+    sub: `${line.pcs} pcs · Current: ${kg(currentWeight, 2)} · ${money(line.rate)}/${esc(mu)}`,
     body: `
       <div class="field" style="margin-top:8px;margin-bottom:12px">
         <label for="corrWeightAdmin">Correct scale weight (kg)</label>
@@ -553,7 +714,7 @@ function openFixWeightAdmin(order, lineId, closeDrawer) {
       </div>
       <div class="kv" style="margin-bottom:14px">
         <span class="k">New line amount</span>
-        <span class="v" id="corrAmtAdmin">${money(currentWeight * line.rate)}</span>
+        <span class="v" id="corrAmtAdmin">${money(calcLineAmt(currentWeight))}</span>
       </div>
       <div class="sheet-actions">
         <button class="btn btn-block" data-x>Cancel</button>
@@ -564,7 +725,7 @@ function openFixWeightAdmin(order, lineId, closeDrawer) {
       const amt = $('#corrAmtAdmin', node);
       inp.addEventListener('input', () => {
         const val = parseNumber(inp.value);
-        if (amt) amt.textContent = money(val * line.rate);
+        if (amt) amt.textContent = money(calcLineAmt(val));
       });
       node.querySelector('[data-x]').addEventListener('click', close);
       $('#saveWeightAdmin', node).addEventListener('click', async () => {
