@@ -43,27 +43,33 @@ function buildImagePdf(jpegBytes, imgW, imgH, opts = {}) {
 
   let drawW, drawH, x, y;
   if (topHalfPortrait) {
-    const sideMarginPt = 8 * PT_PER_MM;
-    const topMarginPt = 5 * PT_PER_MM;
-    const availW = pageW - sideMarginPt * 2;     // ~194mm (fits both A4 210mm and Letter 215.9mm)
-    const availH = 128 * PT_PER_MM;              // clears 148.5mm half-cut sheet cleanly
+    // Center rotated bill cleanly inside the top A5 band [0..210mm] x [0..148.5mm]
+    // with ~8-10mm equal clearance on top, bottom (cut edge), left, and right.
+    const bandW = pageW;
+    const bandH = 148.5 * PT_PER_MM;
+    const availW = 194 * PT_PER_MM;
+    const availH = 132.5 * PT_PER_MM;
     const scale = Math.min(availW / imgW, availH / imgH);
     drawW = imgW * scale;
     drawH = imgH * scale;
-    x = (pageW - drawW) / 2;
-    y = pageH - topMarginPt - drawH;
+    x = (bandW - drawW) / 2;
+    const topOffset = (bandH - drawH) / 2;
+    y = pageH - topOffset - drawH;
   } else if (a5OnA4) {
-    // 148.5mm is the exact midpoint cut of A4 297mm; stay >=5.5mm inside both cut and outer edges.
-    const leftBlankPt = 154 * PT_PER_MM;
-    const topMarginPt = 6 * PT_PER_MM;
-    const rightMarginPt = 6 * PT_PER_MM;
-    const availW = pageW - leftBlankPt - rightMarginPt; // 137mm
-    const availH = pageH - topMarginPt * 2;             // 198mm
+    // Center symmetrically inside the right A5 half [148.5mm..297mm] x [0..210mm]
+    // so Top, Bottom, Left (from 148.5mm cut edge), and Right (from 297mm edge)
+    // all have ~10mm equal whitespace and zero left-edge clipping.
+    const halfX = 148.5 * PT_PER_MM;
+    const halfW = 148.5 * PT_PER_MM;
+    const padSides = 7.75 * PT_PER_MM;
+    const padVert = 8 * PT_PER_MM;
+    const availW = halfW - padSides * 2; // 133mm
+    const availH = pageH - padVert * 2;  // 194mm
     const scale = Math.min(availW / imgW, availH / imgH);
     drawW = imgW * scale;
     drawH = imgH * scale;
-    x = leftBlankPt + (availW - drawW) / 2;
-    y = pageH - topMarginPt - drawH;
+    x = halfX + (halfW - drawW) / 2;
+    y = (pageH - drawH) / 2;
   } else {
     const margin = 24;
     const availW = pageW - margin * 2;

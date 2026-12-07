@@ -60,7 +60,7 @@ function openShareSheet(data) {
     </div>
 
     <div class="tiny" style="color:#94a3b8;margin-top:12px;line-height:1.45">
-      Computer prints on the right A5 half in A4 Landscape (154mm clear left margin).
+      Computer prints symmetrically centered inside the right A5 half in A4 Landscape.
       Phones rotate the bill automatically onto the top half so it prints onto sideways A5 paper even in default Portrait / Letter mode — use <b>Print PDF</b> on Samsung if browser headers show.
     </div>
   `;

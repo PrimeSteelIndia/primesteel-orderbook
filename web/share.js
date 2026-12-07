@@ -179,25 +179,25 @@ function estFitText(ctx, text, maxWidth) {
 
 function drawEstimate(data, opts = {}) {
   const showRates = opts.showRates !== false;
-  const padX = 28;
-  const innerW = EST_W - padX * 2; // 944px
+  const padX = 16;
+  const innerW = EST_W - padX * 2; // 968px
 
   // Exact proportions from Excel ESTIMATE sheet (B:6.29, C:26.29, D:7.0, E:10.29, F:11.29, G:9.86, H:20.29)
   const cols = showRates
     ? [
-        { key: 'sno', label: '', align: 'center', w: 65 },
-        { key: 'name', label: 'DETAILS', align: 'left', w: 272 },
-        { key: 'pcs', label: 'PCS', align: 'center', w: 72 },
-        { key: 'weight', label: 'QNTY', align: 'center', w: 106 },
-        { key: 'wpp', label: 'W/PCS', align: 'center', w: 117 },
-        { key: 'rate', label: 'RATE', align: 'center', w: 102 },
-        { key: 'amount', label: 'AMOUNT', align: 'center', w: 210 },
+        { key: 'sno', label: '', align: 'center', w: 67 },
+        { key: 'name', label: 'DETAILS', align: 'left', w: 279 },
+        { key: 'pcs', label: 'PCS', align: 'center', w: 74 },
+        { key: 'weight', label: 'QNTY', align: 'center', w: 109 },
+        { key: 'wpp', label: 'W/PCS', align: 'center', w: 120 },
+        { key: 'rate', label: 'RATE', align: 'center', w: 104 },
+        { key: 'amount', label: 'AMOUNT', align: 'center', w: 215 },
       ]
     : [
-        { key: 'sno', label: '', align: 'center', w: 65 },
-        { key: 'name', label: 'DETAILS', align: 'left', w: 511 },
-        { key: 'pcs', label: 'PCS', align: 'center', w: 140 },
-        { key: 'weight', label: 'QNTY', align: 'center', w: 228 },
+        { key: 'sno', label: '', align: 'center', w: 67 },
+        { key: 'name', label: 'DETAILS', align: 'left', w: 523 },
+        { key: 'pcs', label: 'PCS', align: 'center', w: 144 },
+        { key: 'weight', label: 'QNTY', align: 'center', w: 234 },
       ];
 
   const colX = [];
@@ -221,17 +221,17 @@ function drawEstimate(data, opts = {}) {
     return { r, idx: idx + 1, lines, noteLines, h };
   });
 
-  const minBodyH = 11 * 48; // 528px matches Excel's 11-row ledger look
+  const minBodyH = 850; // fills true A5 height (1000 x 1455) with balanced margins on all 4 sides
   const contentBodyH = preparedRows.reduce((s, x) => s + x.h, 0);
   const bodyH = Math.max(minBodyH, contentBodyH + 14);
 
-  const titleTopH = 74;
-  const billToBlockH = 148;
+  const titleTopH = 66;
+  const billToBlockH = 140;
   const headRowH = 52;
   const totalRowH = 50;
-  const footTopGap = 64;
-  const footBlockH = 248;
-  const bottomPad = 30;
+  const footTopGap = 56;
+  const footBlockH = 225;
+  const bottomPad = 16;
   const H = titleTopH + billToBlockH + headRowH + bodyH + totalRowH + footTopGap + footBlockH + bottomPad;
 
   const canvas = document.createElement('canvas');

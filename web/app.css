@@ -1436,22 +1436,22 @@ table.data td.actions { white-space: nowrap; text-align: right; }
   }
   body.ps-printing #psPrintRoot .ps-print-slot {
     position: absolute;
-    left: 154mm;
-    top: 6mm;
-    width: 137mm;
-    height: 197mm;
+    left: 156.25mm;
+    top: 8mm;
+    width: 133mm;
+    height: 194mm;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
   }
   body.ps-printing-portrait #psPrintRoot .ps-print-slot {
     position: absolute;
     left: 8mm;
-    top: 5mm;
+    top: 8mm;
     width: 194mm;
-    height: 128mm;
+    height: 132.5mm;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
   }
   #psPrintRoot img {
