@@ -60,8 +60,8 @@ function openShareSheet(data) {
     </div>
 
     <div class="tiny" style="color:#94a3b8;margin-top:12px;line-height:1.45">
-      Printing uses A4 paper in Landscape (prints on the top/right A5 half and leaves the other half blank).
-      On phone print preview, keep Paper size: A4 &amp; Orientation: Landscape.
+      Computer prints on the right A5 half in A4 Landscape (154mm clear left margin).
+      Phones rotate the bill automatically onto the top half so it prints onto sideways A5 paper even in default Portrait / Letter mode — use <b>Print PDF</b> on Samsung if browser headers show.
     </div>
   `;
 
@@ -141,9 +141,10 @@ function openShareSheet(data) {
 
     $('#savePrintPdfBtn', node).addEventListener('click', async () => {
       try {
-        const built = await buildEstimatePdf(data, { a5OnA4: true });
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+        const built = await buildEstimatePdf(data, isMobile ? { topHalfPortrait: true } : { a5OnA4: true });
         downloadBlob(built.blob, built.name);
-        toast(`Saved ${built.name} (A5 on A4 Landscape)`, 'success');
+        toast(isMobile ? `Saved ${built.name} (Portrait top A5 — ready for mobile print)` : `Saved ${built.name} (A5 on A4 Landscape)`, 'success');
       } catch (err) {
         toast(err.message || 'Could not build print PDF', 'error');
       }

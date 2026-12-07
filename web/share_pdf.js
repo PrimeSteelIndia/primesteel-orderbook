@@ -29,30 +29,41 @@ function concatBytes(chunks) {
 }
 
 /**
- * Build a single-page PDF that shows `jpegBytes` inside either a standard A4
- * portrait sheet (`opts.a5OnA4 === false`) or the right A5 half of an A4
- * landscape sheet matching the Excel ESTIMATE print setup (`opts.a5OnA4 === true`,
- * left 137mm blank, bill printed on the right ~152mm x 194mm half).
+ * Build a single-page PDF that shows `jpegBytes` inside:
+ * - default (`!a5OnA4 && !topHalfPortrait`): centered A4 portrait
+ * - `a5OnA4`: A4 landscape right A5 half (`154mm..291mm`) keeping `5.5mm` inside the `148.5mm` cut edge
+ * - `topHalfPortrait`: A4 portrait with bill rotated 90deg in top `128mm` band (works on Samsung Letter/A4 Portrait default)
  */
 function buildImagePdf(jpegBytes, imgW, imgH, opts = {}) {
   const a5OnA4 = !!opts.a5OnA4;
-  // A4 Landscape = 841.89 x 595.28 pt; Portrait = 595.28 x 841.89 pt
+  const topHalfPortrait = !!opts.topHalfPortrait;
   const pageW = a5OnA4 ? A4_H : A4_W;
   const pageH = a5OnA4 ? A4_W : A4_H;
+  const PT_PER_MM = 72 / 25.4;
 
   let drawW, drawH, x, y;
-  if (a5OnA4) {
-    // 1 mm = 72 / 25.4 pt = 2.83464567 pt
-    const leftBlankPt = 137 * (72 / 25.4);   // 5.3937 in left margin from Excel
-    const topMarginPt = 8 * (72 / 25.4);
-    const rightMarginPt = 8 * (72 / 25.4);
-    const availW = pageW - leftBlankPt - rightMarginPt;
-    const availH = pageH - topMarginPt * 2;
+  if (topHalfPortrait) {
+    const sideMarginPt = 8 * PT_PER_MM;
+    const topMarginPt = 5 * PT_PER_MM;
+    const availW = pageW - sideMarginPt * 2;     // ~194mm (fits both A4 210mm and Letter 215.9mm)
+    const availH = 128 * PT_PER_MM;              // clears 148.5mm half-cut sheet cleanly
+    const scale = Math.min(availW / imgW, availH / imgH);
+    drawW = imgW * scale;
+    drawH = imgH * scale;
+    x = (pageW - drawW) / 2;
+    y = pageH - topMarginPt - drawH;
+  } else if (a5OnA4) {
+    // 148.5mm is the exact midpoint cut of A4 297mm; stay >=5.5mm inside both cut and outer edges.
+    const leftBlankPt = 154 * PT_PER_MM;
+    const topMarginPt = 6 * PT_PER_MM;
+    const rightMarginPt = 6 * PT_PER_MM;
+    const availW = pageW - leftBlankPt - rightMarginPt; // 137mm
+    const availH = pageH - topMarginPt * 2;             // 198mm
     const scale = Math.min(availW / imgW, availH / imgH);
     drawW = imgW * scale;
     drawH = imgH * scale;
     x = leftBlankPt + (availW - drawW) / 2;
-    y = pageH - topMarginPt - drawH;       // top-aligned in PDF coordinates (bottom=0)
+    y = pageH - topMarginPt - drawH;
   } else {
     const margin = 24;
     const availW = pageW - margin * 2;
@@ -146,20 +157,50 @@ async function buildEstimateImage(data) {
   return { blob, name: name + '.jpg', kind: 'image' };
 }
 
+function rotateCanvasCCW90(src) {
+  const out = document.createElement('canvas');
+  out.width = src.height;
+  out.height = src.width;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.translate(0, out.height);
+  ctx.rotate(-Math.PI / 2);
+  ctx.drawImage(src, 0, 0);
+  return out;
+}
+
 async function buildEstimatePdf(data, opts = {}) {
-  const canvas = drawEstimate(data, { showRates: true });
-  const blob = await canvasToBlob(canvas, 'image/jpeg', opts.a5OnA4 ? 0.98 : 0.95);
+  const rawCanvas = drawEstimate(data, { showRates: true });
+  const canvas = opts.topHalfPortrait ? rotateCanvasCCW90(rawCanvas) : rawCanvas;
+  const hiQuality = !!(opts.a5OnA4 || opts.topHalfPortrait);
+  const blob = await canvasToBlob(canvas, 'image/jpeg', hiQuality ? 0.98 : 0.95);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const pdf = buildImagePdf(bytes, canvas.width, canvas.height, opts);
-  const suffix = opts.a5OnA4 ? '-Print-A5onA4' : '';
+  const suffix = (opts.a5OnA4 || opts.topHalfPortrait) ? '-Print-A5onA4' : '';
   const name = safeFileName(`PrimeSteel-${data.orderNo || 'Estimate'}-${data.customerName || 'Customer'}${suffix}`);
   return { blob: pdf, name: name + '.pdf', kind: 'pdf' };
 }
 
-function printHtmlFallback(data) {
+function setPrintPageRule(isPortrait) {
+  let st = document.getElementById('psPrintPageRule');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = 'psPrintPageRule';
+    document.head.appendChild(st);
+  }
+  const size = isPortrait ? 'A4 portrait' : 'A4 landscape';
+  st.textContent = `@page { size: ${size}; margin: 0mm !important; @top-left { content: none; } @top-center { content: none; } @top-right { content: none; } @bottom-left { content: none; } @bottom-center { content: none; } @bottom-right { content: none; } }`;
+}
+
+function printHtmlFallback(data, opts = {}) {
   return (async () => {
-    const canvas = drawEstimate(data, { showRates: true });
+    const portrait = !!opts.topHalfPortrait;
+    const rawCanvas = drawEstimate(data, { showRates: true });
+    const canvas = portrait ? rotateCanvasCCW90(rawCanvas) : rawCanvas;
     const dataUrl = canvas.toDataURL('image/png');
+    setPrintPageRule(portrait);
+
     let root = document.getElementById('psPrintRoot');
     if (!root) {
       root = document.createElement('div');
@@ -173,7 +214,9 @@ function printHtmlFallback(data) {
       try { await img.decode(); } catch (_) {}
     }
 
-    document.body.classList.add('ps-printing');
+    const bodyCls = portrait ? 'ps-printing-portrait' : 'ps-printing';
+    document.body.classList.remove('ps-printing', 'ps-printing-portrait');
+    document.body.classList.add(bodyCls);
     const prevTitle = document.title;
     document.title = ' ';
     let cleaned = false;
@@ -181,10 +224,9 @@ function printHtmlFallback(data) {
       if (cleaned) return;
       cleaned = true;
       window.removeEventListener('afterprint', onAfter);
-      // Slight delay so mobile print spoolers never lose the print layer if afterprint fires early.
       setTimeout(() => {
         document.title = prevTitle;
-        document.body.classList.remove('ps-printing');
+        document.body.classList.remove('ps-printing', 'ps-printing-portrait');
       }, 1200);
     };
     const onAfter = () => cleanup();
@@ -194,9 +236,11 @@ function printHtmlFallback(data) {
 }
 
 async function printEstimate(data) {
-  // Desktop browsers can print a pure PDF via a hidden iframe, which completely
-  // eliminates browser URL / date / page-number headers & footers from paper.
-  // Mobile browsers use the HTML print slot styled with top-level @page margin: 0.
+  // On mobile (e.g. Samsung Android), OS print dialogs default to Portrait (Letter/A4)
+  // and ignore landscape CSS hints, so rotate the bill 90deg into the top half band
+  // matching sideways-loaded cut A5 paper while keeping the bottom half blank.
+  // On desktop browsers, print an A4 landscape PDF inside a hidden iframe so Chrome/Edge
+  // never add URL/date/page-number headers and keep 154mm blank on the left.
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   if (!isMobile) {
     try {
@@ -236,7 +280,7 @@ async function printEstimate(data) {
       // Fall through to HTML print slot
     }
   }
-  await printHtmlFallback(data);
+  await printHtmlFallback(data, { topHalfPortrait: isMobile });
 }
 
 /* ------------------------------------------------------------------ */

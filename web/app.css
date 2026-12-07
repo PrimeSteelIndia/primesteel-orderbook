@@ -1369,9 +1369,9 @@ table.data td.actions { white-space: nowrap; text-align: right; }
   }
 }
 
-/* print: order sheet + A5 bill positioned on right half of A4 landscape sheet */
+/* print: order sheet + A5 bill positioned on half of A4 sheet (desktop landscape right, mobile portrait top rotated) */
 @page {
-  size: A4 landscape;
+  size: auto;
   margin: 0mm !important;
   @top-left { content: none; }
   @top-center { content: none; }
@@ -1394,7 +1394,16 @@ table.data td.actions { white-space: nowrap; text-align: right; }
     overflow: hidden !important;
     background: #ffffff !important;
   }
-  body.ps-printing > *:not(#psPrintRoot) { display: none !important; }
+  html, body.ps-printing-portrait {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 210mm !important;
+    height: 296mm !important;
+    overflow: hidden !important;
+    background: #ffffff !important;
+  }
+  body.ps-printing > *:not(#psPrintRoot),
+  body.ps-printing-portrait > *:not(#psPrintRoot) { display: none !important; }
   body.ps-printing #psPrintRoot {
     display: block !important;
     position: fixed !important;
@@ -1410,12 +1419,37 @@ table.data td.actions { white-space: nowrap; text-align: right; }
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  #psPrintRoot .ps-print-slot {
+  body.ps-printing-portrait #psPrintRoot {
+    display: block !important;
+    position: fixed !important;
+    z-index: 99999 !important;
+    left: 0;
+    top: 0;
+    width: 210mm;
+    height: 296mm;
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    overflow: hidden;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  body.ps-printing #psPrintRoot .ps-print-slot {
     position: absolute;
-    left: 137mm;
-    top: 8mm;
-    width: 152mm;
-    height: 194mm;
+    left: 154mm;
+    top: 6mm;
+    width: 137mm;
+    height: 197mm;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+  }
+  body.ps-printing-portrait #psPrintRoot .ps-print-slot {
+    position: absolute;
+    left: 8mm;
+    top: 5mm;
+    width: 194mm;
+    height: 128mm;
     display: flex;
     align-items: flex-start;
     justify-content: center;
