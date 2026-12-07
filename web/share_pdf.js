@@ -148,7 +148,7 @@ async function buildEstimateImage(data) {
 
 async function buildEstimatePdf(data, opts = {}) {
   const canvas = drawEstimate(data, { showRates: true });
-  const blob = await canvasToBlob(canvas, 'image/jpeg', 0.94);
+  const blob = await canvasToBlob(canvas, 'image/jpeg', opts.a5OnA4 ? 0.98 : 0.95);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const pdf = buildImagePdf(bytes, canvas.width, canvas.height, opts);
   const suffix = opts.a5OnA4 ? '-Print-A5onA4' : '';
@@ -156,29 +156,87 @@ async function buildEstimatePdf(data, opts = {}) {
   return { blob: pdf, name: name + '.pdf', kind: 'pdf' };
 }
 
-async function printEstimate(data) {
-  const canvas = drawEstimate(data, { showRates: true });
-  const dataUrl = canvas.toDataURL('image/png');
-  let root = document.getElementById('psPrintRoot');
-  if (!root) {
-    root = document.createElement('div');
-    root.id = 'psPrintRoot';
-    document.body.appendChild(root);
-  }
-  root.innerHTML = `<div class="ps-print-slot"><img alt="Estimate"></div>`;
-  const img = root.querySelector('img');
-  img.src = dataUrl;
-  if (img.decode) {
-    try { await img.decode(); } catch (_) {}
-  }
+function printHtmlFallback(data) {
+  return (async () => {
+    const canvas = drawEstimate(data, { showRates: true });
+    const dataUrl = canvas.toDataURL('image/png');
+    let root = document.getElementById('psPrintRoot');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'psPrintRoot';
+      document.body.appendChild(root);
+    }
+    root.innerHTML = `<div class="ps-print-slot"><img alt="Estimate"></div>`;
+    const img = root.querySelector('img');
+    img.src = dataUrl;
+    if (img.decode) {
+      try { await img.decode(); } catch (_) {}
+    }
 
-  document.body.classList.add('ps-printing');
-  const cleanup = () => {
-    document.body.classList.remove('ps-printing');
-    window.removeEventListener('afterprint', cleanup);
-  };
-  window.addEventListener('afterprint', cleanup);
-  window.print();
+    document.body.classList.add('ps-printing');
+    const prevTitle = document.title;
+    document.title = ' ';
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('afterprint', onAfter);
+      // Slight delay so mobile print spoolers never lose the print layer if afterprint fires early.
+      setTimeout(() => {
+        document.title = prevTitle;
+        document.body.classList.remove('ps-printing');
+      }, 1200);
+    };
+    const onAfter = () => cleanup();
+    window.addEventListener('afterprint', onAfter);
+    window.print();
+  })();
+}
+
+async function printEstimate(data) {
+  // Desktop browsers can print a pure PDF via a hidden iframe, which completely
+  // eliminates browser URL / date / page-number headers & footers from paper.
+  // Mobile browsers use the HTML print slot styled with top-level @page margin: 0.
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  if (!isMobile) {
+    try {
+      const built = await buildEstimatePdf(data, { a5OnA4: true });
+      const pdfUrl = URL.createObjectURL(built.blob);
+      let frame = document.getElementById('psPdfPrintFrame');
+      if (frame) frame.remove();
+      frame = document.createElement('iframe');
+      frame.id = 'psPdfPrintFrame';
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;';
+      document.body.appendChild(frame);
+
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), 3000);
+        frame.onload = () => {
+          clearTimeout(timer);
+          setTimeout(() => {
+            try {
+              frame.contentWindow.focus();
+              frame.contentWindow.print();
+              setTimeout(() => {
+                URL.revokeObjectURL(pdfUrl);
+                frame.remove();
+              }, 60000);
+              resolve();
+            } catch (e) {
+              URL.revokeObjectURL(pdfUrl);
+              frame.remove();
+              reject(e);
+            }
+          }, 150);
+        };
+        frame.src = pdfUrl;
+      });
+      return;
+    } catch (_) {
+      // Fall through to HTML print slot
+    }
+  }
+  await printHtmlFallback(data);
 }
 
 /* ------------------------------------------------------------------ */

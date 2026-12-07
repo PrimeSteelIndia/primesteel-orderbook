@@ -1369,12 +1369,21 @@ table.data td.actions { white-space: nowrap; text-align: right; }
   }
 }
 
-/* print: order sheet + A5 bill positioned on half of A4 landscape sheet */
+/* print: order sheet + A5 bill positioned on right half of A4 landscape sheet */
+@page {
+  size: A4 landscape;
+  margin: 0mm !important;
+  @top-left { content: none; }
+  @top-center { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-center { content: none; }
+  @bottom-right { content: none; }
+}
 @media screen {
   #psPrintRoot { display: none !important; }
 }
 @media print {
-  @page { size: A4 landscape; margin: 0; }
   .tabbar, .cartbar, .topbar, .footbar, .admin-top, .drawer-foot { display: none !important; }
   body, #view { overflow: visible; height: auto; background: #fff; }
   html, body.ps-printing {
@@ -1389,6 +1398,7 @@ table.data td.actions { white-space: nowrap; text-align: right; }
   body.ps-printing #psPrintRoot {
     display: block !important;
     position: fixed !important;
+    z-index: 99999 !important;
     left: 0;
     top: 0;
     width: 297mm;
