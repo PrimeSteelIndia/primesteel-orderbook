@@ -597,7 +597,8 @@ async function openOrderDrawer(orderId) {
       </div>
     </div>
     <div class="drawer-foot">
-      <button class="btn btn-primary" data-act="excel">${icon('download', 'i i-sm')} Excel file</button>
+      <button class="btn btn-primary" data-act="bill">${icon('printer', 'i i-sm')} Bill / Print</button>
+      <button class="btn" data-act="excel">${icon('download', 'i i-sm')} Excel file</button>
       <button class="btn" data-act="copy">${icon('copy', 'i i-sm')} Copy rows</button>
       <button class="btn" data-act="editorder">${icon('edit', 'i i-sm')} Edit order</button>
       <span class="spacer"></span>
@@ -624,6 +625,12 @@ async function openOrderDrawer(orderId) {
     btn.addEventListener('click', () => {
       openFixWeightAdmin(order, btn.dataset.fixLine, close);
     });
+  });
+
+  drawer.querySelector('[data-act="bill"]').addEventListener('click', () => {
+    if (typeof openShareSheet === 'function' && typeof estimateFromOrder === 'function') {
+      openShareSheet(estimateFromOrder(order));
+    }
   });
 
   drawer.querySelector('[data-act="editorder"]').addEventListener('click', () => {

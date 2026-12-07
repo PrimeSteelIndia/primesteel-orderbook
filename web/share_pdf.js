@@ -29,21 +29,40 @@ function concatBytes(chunks) {
 }
 
 /**
- * Build a single-page PDF that shows `jpegBytes` fitted inside an A4 page.
- * Returns a Blob with the correct MIME type.
+ * Build a single-page PDF that shows `jpegBytes` inside either a standard A4
+ * portrait sheet (`opts.a5OnA4 === false`) or the right A5 half of an A4
+ * landscape sheet matching the Excel ESTIMATE print setup (`opts.a5OnA4 === true`,
+ * left 137mm blank, bill printed on the right ~152mm x 194mm half).
  */
-function buildImagePdf(jpegBytes, imgW, imgH) {
-  const margin = 24;
+function buildImagePdf(jpegBytes, imgW, imgH, opts = {}) {
+  const a5OnA4 = !!opts.a5OnA4;
+  // A4 Landscape = 841.89 x 595.28 pt; Portrait = 595.28 x 841.89 pt
+  const pageW = a5OnA4 ? A4_H : A4_W;
+  const pageH = a5OnA4 ? A4_W : A4_H;
 
-  // Fit the image inside the printable area, keeping its aspect ratio.
-  const availW = A4_W - margin * 2;
-  const availH = A4_H - margin * 2;
-  const scale = Math.min(availW / imgW, availH / imgH);
-  const drawW = imgW * scale;
-  const drawH = imgH * scale;
-  // Centre it on the page.
-  const x = (A4_W - drawW) / 2;
-  const y = (A4_H - drawH) / 2;
+  let drawW, drawH, x, y;
+  if (a5OnA4) {
+    // 1 mm = 72 / 25.4 pt = 2.83464567 pt
+    const leftBlankPt = 137 * (72 / 25.4);   // 5.3937 in left margin from Excel
+    const topMarginPt = 8 * (72 / 25.4);
+    const rightMarginPt = 8 * (72 / 25.4);
+    const availW = pageW - leftBlankPt - rightMarginPt;
+    const availH = pageH - topMarginPt * 2;
+    const scale = Math.min(availW / imgW, availH / imgH);
+    drawW = imgW * scale;
+    drawH = imgH * scale;
+    x = leftBlankPt + (availW - drawW) / 2;
+    y = pageH - topMarginPt - drawH;       // top-aligned in PDF coordinates (bottom=0)
+  } else {
+    const margin = 24;
+    const availW = pageW - margin * 2;
+    const availH = pageH - margin * 2;
+    const scale = Math.min(availW / imgW, availH / imgH);
+    drawW = imgW * scale;
+    drawH = imgH * scale;
+    x = (pageW - drawW) / 2;
+    y = (pageH - drawH) / 2;
+  }
 
   const content = `q\n${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm\n/Im0 Do\nQ\n`;
   const contentBytes = strBytes(content);
@@ -75,7 +94,7 @@ function buildImagePdf(jpegBytes, imgW, imgH) {
   // 3: the page
   startObj(3);
   pushStr(
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_W} ${A4_H}] ` +
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] ` +
     `/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\n`
   );
   endObj();
@@ -127,13 +146,39 @@ async function buildEstimateImage(data) {
   return { blob, name: name + '.jpg', kind: 'image' };
 }
 
-async function buildEstimatePdf(data) {
+async function buildEstimatePdf(data, opts = {}) {
   const canvas = drawEstimate(data, { showRates: true });
   const blob = await canvasToBlob(canvas, 'image/jpeg', 0.94);
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  const pdf = buildImagePdf(bytes, canvas.width, canvas.height);
-  const name = safeFileName(`PrimeSteel-${data.orderNo || 'Estimate'}-${data.customerName || 'Customer'}`);
+  const pdf = buildImagePdf(bytes, canvas.width, canvas.height, opts);
+  const suffix = opts.a5OnA4 ? '-Print-A5onA4' : '';
+  const name = safeFileName(`PrimeSteel-${data.orderNo || 'Estimate'}-${data.customerName || 'Customer'}${suffix}`);
   return { blob: pdf, name: name + '.pdf', kind: 'pdf' };
+}
+
+async function printEstimate(data) {
+  const canvas = drawEstimate(data, { showRates: true });
+  const dataUrl = canvas.toDataURL('image/png');
+  let root = document.getElementById('psPrintRoot');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'psPrintRoot';
+    document.body.appendChild(root);
+  }
+  root.innerHTML = `<div class="ps-print-slot"><img alt="Estimate"></div>`;
+  const img = root.querySelector('img');
+  img.src = dataUrl;
+  if (img.decode) {
+    try { await img.decode(); } catch (_) {}
+  }
+
+  document.body.classList.add('ps-printing');
+  const cleanup = () => {
+    document.body.classList.remove('ps-printing');
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  window.print();
 }
 
 /* ------------------------------------------------------------------ */
@@ -158,8 +203,9 @@ function waMessage(data) {
   }
   lines.push('');
   for (const r of data.rows) {
+    const unit = r.main_unit || 'kg';
     lines.push(`• ${r.name}`);
-    lines.push(`   ${r.pcs} pcs · ${r.weight.toFixed(2)} kg · ${money(r.rate)}/kg = ${money(r.amount)}`);
+    lines.push(`   ${r.pcs} pcs · ${r.weight.toFixed(2)} kg · ${money(r.rate)}/${unit} = ${money(r.amount)}`);
   }
   lines.push('');
   lines.push(`Total weight: ${kg(data.totalWeight, 2)}`);

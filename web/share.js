@@ -41,6 +41,7 @@ function estimateFromCart() {
     const effRate = customRate !== null && !isNaN(customRate) ? customRate : (Number(item.rate) || 0);
     rows.push({
       name: item.name,
+      narration: line.narration || '',
       pcs: calc.pcs,
       weight_per_pc: wPerPc,
       weight: calc.weight,
@@ -86,6 +87,7 @@ function estimateFromOrder(order) {
       : (l.weight_per_pc || (l.pcs > 0 && weight > 0 ? weight / l.pcs : 0));
     return {
       name: l.name,
+      narration: l.narration || '',
       pcs: l.pcs,
       weight_per_pc: realWpp,
       weight,
@@ -119,10 +121,53 @@ function estimateFromOrder(order) {
 /* ------------------------------------------------------------------ */
 
 function estDateStr(ms) {
-  const d = new Date(ms);
+  const d = new Date(ms || Date.now());
   const date = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
   const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
   return { date, time };
+}
+
+function estShortDate(ms) {
+  const d = new Date(ms || Date.now());
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(-2);
+  return `${dd}-${mm}-${yy}`;
+}
+
+function estFmtNum(n, dec = 2) {
+  const v = Number(n) || 0;
+  if (dec === 0) return Math.round(v).toLocaleString('en-IN');
+  return v.toFixed(dec);
+}
+
+function buildUpiUri(data) {
+  const amt = Math.round((Number(data.totalAmount) || 0) * 100) / 100;
+  const pa = '7439436381@axisbank';
+  const pn = 'Sahil Mondal';
+  const tn = String(data.customerName || data.orderNo || 'Prime Steel').trim();
+  let uri = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}`;
+  if (amt > 0) {
+    const amStr = Number.isInteger(amt) ? String(amt) : amt.toFixed(2);
+    uri += `&am=${amStr}`;
+  }
+  uri += `&cu=INR`;
+  if (tn) uri += `&tn=${encodeURIComponent(tn)}`;
+  return uri;
+}
+
+function estWrapLines(ctx, text, maxWidth) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [''];
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxWidth && cur) { lines.push(cur); cur = w; }
+    else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
 }
 
 function estFitText(ctx, text, maxWidth) {
@@ -134,55 +179,60 @@ function estFitText(ctx, text, maxWidth) {
 
 function drawEstimate(data, opts = {}) {
   const showRates = opts.showRates !== false;
-  const pad = 48;
-  const innerW = EST_W - pad * 2;
+  const padX = 28;
+  const innerW = EST_W - padX * 2; // 944px
 
-  // Column plan. Values are right-aligned, so widths are measured from the right.
+  // Exact proportions from Excel ESTIMATE sheet (B:6.29, C:26.29, D:7.0, E:10.29, F:11.29, G:9.86, H:20.29)
   const cols = showRates
     ? [
-        { key: 'name', label: 'Item', align: 'left', w: 0 },
-        { key: 'pcs', label: 'Qty', align: 'right', w: 82 },
-        { key: 'wpp', label: 'Wt/pc', align: 'right', w: 96 },
-        { key: 'weight', label: 'Weight', align: 'right', w: 108 },
-        { key: 'rate', label: 'Rate', align: 'right', w: 104 },
-        { key: 'amount', label: 'Amount', align: 'right', w: 132 },
+        { key: 'sno', label: '', align: 'center', w: 65 },
+        { key: 'name', label: 'DETAILS', align: 'left', w: 272 },
+        { key: 'pcs', label: 'PCS', align: 'center', w: 72 },
+        { key: 'weight', label: 'QNTY', align: 'center', w: 106 },
+        { key: 'wpp', label: 'W/PCS', align: 'center', w: 117 },
+        { key: 'rate', label: 'RATE', align: 'center', w: 102 },
+        { key: 'amount', label: 'AMOUNT', align: 'center', w: 210 },
       ]
     : [
-        { key: 'name', label: 'Item', align: 'left', w: 0 },
-        { key: 'pcs', label: 'Qty', align: 'right', w: 90 },
-        { key: 'weight', label: 'Weight', align: 'right', w: 120 },
+        { key: 'sno', label: '', align: 'center', w: 65 },
+        { key: 'name', label: 'DETAILS', align: 'left', w: 511 },
+        { key: 'pcs', label: 'PCS', align: 'center', w: 140 },
+        { key: 'weight', label: 'QNTY', align: 'center', w: 228 },
       ];
 
-  const rightCols = cols.filter(c => c.align === 'right');
-  const rightW = rightCols.reduce((s, c) => s + c.w, 0);
-  cols[0].w = innerW - rightW;
+  const colX = [];
+  let cx = padX;
+  for (const c of cols) { colX.push(cx); cx += c.w; }
 
-  // ---- measure: work out row heights before sizing the canvas ----
+  // ---- measure rows before creating final canvas ----
   const probe = document.createElement('canvas').getContext('2d');
-  probe.font = estFont(17);
-  const nameMax = cols[0].w - 20;
-  const rowPadY = 13;
+  probe.font = estFont(17, 400);
+  const nameColIdx = 1;
+  const nameMax = cols[nameColIdx].w - 18;
   const lineH = 23;
+  const rowPadY = 12;
 
-  const rowHeights = data.rows.map(r => {
-    const words = String(r.name || '').split(/\s+/);
-    let lines = 1, cur = '';
-    for (const w of words) {
-      const t = cur ? cur + ' ' + w : w;
-      if (probe.measureText(t).width > nameMax && cur) { lines++; cur = w; }
-      else cur = t;
-    }
-    return { lines, h: lines * lineH + rowPadY * 2 };
+  const preparedRows = (data.rows || []).map((r, idx) => {
+    probe.font = estFont(17, 400);
+    const lines = estWrapLines(probe, r.name || '', nameMax);
+    const noteLines = r.narration ? estWrapLines(probe, `(${r.narration})`, nameMax) : [];
+    const textH = lines.length * lineH + (noteLines.length ? noteLines.length * 18 + 2 : 0);
+    const h = Math.max(46, textH + rowPadY * 2);
+    return { r, idx: idx + 1, lines, noteLines, h };
   });
 
-  const headH = 118;
-  const metaH = data.customerName || data.customerPhone ? 96 : 54;
-  const tableHeadH = 44;
-  const rowsH = rowHeights.reduce((s, r) => s + r.h, 0);
-  const totalBoxH = 104;
-  const noteH = data.note ? 52 : 0;
-  const footH = 96;
-  const H = headH + metaH + 20 + tableHeadH + rowsH + 20 + totalBoxH + noteH + footH + pad;
+  const minBodyH = 11 * 48; // 528px matches Excel's 11-row ledger look
+  const contentBodyH = preparedRows.reduce((s, x) => s + x.h, 0);
+  const bodyH = Math.max(minBodyH, contentBodyH + 14);
+
+  const titleTopH = 74;
+  const billToBlockH = 148;
+  const headRowH = 52;
+  const totalRowH = 50;
+  const footTopGap = 64;
+  const footBlockH = 248;
+  const bottomPad = 30;
+  const H = titleTopH + billToBlockH + headRowH + bodyH + totalRowH + footTopGap + footBlockH + bottomPad;
 
   const canvas = document.createElement('canvas');
   canvas.width = EST_W * EST_SCALE;
@@ -191,226 +241,186 @@ function drawEstimate(data, opts = {}) {
   ctx.scale(EST_SCALE, EST_SCALE);
   ctx.textBaseline = 'alphabetic';
 
-  // ---- background ----
-  ctx.fillStyle = C.white;
+  const BLACK = '#000000';
+  const INK = '#111111';
+  const MUTED_NOTE = '#444444';
+
+  // ---- Pure white background ----
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, EST_W, H);
 
-  // ---- header bar ----
-  ctx.fillStyle = C.navy;
-  ctx.fillRect(0, 0, EST_W, headH);
-
-  ctx.fillStyle = C.white;
-  ctx.font = estFont(34, 700);
-  ctx.textAlign = 'left';
-  const bizName = 'PRIME STEEL';
-  ctx.fillText(bizName, pad, 58);
-
-  ctx.font = estFont(13, 500);
-  ctx.fillStyle = '#a8c0d8';
-  // Neutral by design: an invented product list would be wrong for some shops.
-  ctx.fillText(data.isEstimate ? 'Price estimate for supply' : 'Order copy for supply', pad, 84);
-
-  // document label, right side
+  // ---- Header: right-aligned ESTIMATE + full horizontal line ----
+  ctx.fillStyle = BLACK;
+  ctx.font = estFont(33, 700);
   ctx.textAlign = 'right';
-  ctx.font = estFont(15, 700);
-  ctx.fillStyle = '#a8c0d8';
-  ctx.fillText(data.isEstimate ? 'PRICE ESTIMATE' : 'ORDER COPY', EST_W - pad, 42);
-  if (data.orderNo) {
-    ctx.font = estFont(21, 600);
-    ctx.fillStyle = C.white;
-    ctx.fillText(data.orderNo, EST_W - pad, 68);
-  }
-  const { date, time } = estDateStr(data.when);
-  ctx.font = estFont(13);
-  ctx.fillStyle = '#a8c0d8';
-  ctx.fillText(`${date}  ·  ${time}`, EST_W - pad, 88);
+  ctx.fillText('ESTIMATE', EST_W - padX, 54);
+  ctx.fillRect(padX, titleTopH, innerW, 1.5);
 
-  // ---- who it is for ----
-  let y = headH + 30;
+  // ---- BILL TO + Customer + Contact + DATE block ----
   ctx.textAlign = 'left';
-  const hasCustomer = !!(data.customerName || data.customerPhone);
-  ctx.font = estFont(11, 700);
-  ctx.fillStyle = C.muted;
-  ctx.fillText(hasCustomer ? 'PREPARED FOR' : 'WALK-IN ENQUIRY', pad, y);
-  y += 26;
+  ctx.fillStyle = INK;
+  ctx.font = estFont(16, 500);
+  ctx.fillText('BILL TO', padX + 4, titleTopH + 46);
 
-  if (hasCustomer) {
-    ctx.font = estFont(23, 600);
-    ctx.fillStyle = C.ink;
-    ctx.fillText(estFitText(ctx, data.customerName || 'Walk-in', innerW * 0.62), pad, y);
-    y += 24;
-    if (data.customerPhone) {
-      ctx.font = estFont(15);
-      ctx.fillStyle = C.inkSoft;
-      ctx.fillText(data.customerPhone, pad, y);
-      y += 22;
-    }
-  } else {
-    ctx.font = estFont(19, 500);
-    ctx.fillStyle = C.inkSoft;
-    ctx.fillText('No customer name — this is an open estimate.', pad, y);
-    y += 26;
+  if (data.customerName) {
+    ctx.font = estFont(20, 700);
+    ctx.fillStyle = BLACK;
+    ctx.fillText(estFitText(ctx, data.customerName, innerW * 0.60), padX + 4, titleTopH + 86);
   }
 
-  // ---- table ----
-  const colX = [];
-  let cx = pad;
-  for (const c of cols) { colX.push(cx); cx += c.w; }
-  const cellRight = (i) => colX[i] + cols[i].w - (cols[i].align === 'right' ? 0 : 0);
+  const dateLineY = titleTopH + 124;
+  if (data.customerPhone) {
+    ctx.font = estFont(16, 400);
+    ctx.fillStyle = INK;
+    ctx.fillText(`CONTACT NO : ${data.customerPhone}`, padX + 4, dateLineY);
+  }
 
-  // header row
-  ctx.fillStyle = C.headBg;
-  ctx.fillRect(pad, y, innerW, tableHeadH);
-  ctx.fillStyle = C.line;
-  ctx.fillRect(pad, y, innerW, 1);
-  ctx.fillRect(pad, y + tableHeadH - 1, innerW, 1);
-  ctx.font = estFont(11, 700);
-  ctx.fillStyle = C.muted;
+  // Right-side DATE + DD-MM-YY positioned over last 2 columns (RATE + AMOUNT)
+  const dateLeftX = showRates ? colX[5] : (EST_W - padX - 312);
+  const dateBoxW = (EST_W - padX) - dateLeftX;
+  const dateLabelCx = showRates ? (colX[5] + cols[5].w / 2) : (dateLeftX + 52);
+  const dateValCx = showRates ? (colX[6] + cols[6].w / 2) : (dateLeftX + dateBoxW - 95);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = INK;
+  ctx.font = estFont(17, 400);
+  ctx.fillText('DATE', dateLabelCx, dateLineY);
+  ctx.font = estFont(18, 600);
+  ctx.fillText(estShortDate(data.when), dateValCx, dateLineY);
+  ctx.fillStyle = BLACK;
+  ctx.fillRect(dateLeftX, dateLineY + 12, dateBoxW, 1.5);
+
+  // ---- Bordered 7-column Grid Table ----
+  const tableTop = titleTopH + billToBlockH;
+  const tableBottom = tableTop + headRowH + bodyH;
+
+  // Header row background white + crisp header text
+  ctx.font = estFont(18, 400);
+  ctx.fillStyle = INK;
   cols.forEach((c, i) => {
-    ctx.textAlign = c.align;
-    ctx.fillText(c.label.toUpperCase(), c.align === 'left' ? colX[i] : cellRight(i), y + 28);
+    if (!c.label) return;
+    ctx.textAlign = 'center';
+    ctx.fillText(c.label, colX[i] + c.w / 2, tableTop + 33);
   });
-  y += tableHeadH;
 
-  // body rows
-  let idx = 0;
-  for (const r of data.rows) {
-    const rh = rowHeights[idx].h;
-    if (idx % 2 === 1) {
-      ctx.fillStyle = '#fcfdfe';
-      ctx.fillRect(pad, y, innerW, rh);
-    }
+  // Outer borders + horizontal header bottom + table bottom
+  ctx.fillStyle = BLACK;
+  ctx.fillRect(padX, tableTop, innerW, 1.5);                    // table top
+  ctx.fillRect(padX, tableTop + headRowH, innerW, 1.5);         // header bottom
+  ctx.fillRect(padX, tableBottom, innerW, 1.5);                 // table bottom
+
+  // Vertical dividers running full table height
+  ctx.fillRect(padX, tableTop, 1.5, tableBottom - tableTop);
+  for (let i = 0; i < cols.length; i++) {
+    const vx = colX[i] + cols[i].w;
+    ctx.fillRect(vx - (i === cols.length - 1 ? 1.5 : 0.75), tableTop, 1.5, tableBottom - tableTop);
+  }
+
+  // ---- Table Rows ----
+  let ry = tableTop + headRowH;
+  for (const pr of preparedRows) {
+    const r = pr.r;
+    const pcsNum = Number(r.pcs) || 0;
+    const wtNum = Number(r.weight) || 0;
+    const wppNum = Number(r.weight_per_pc) || (pcsNum > 0 && wtNum > 0 ? wtNum / pcsNum : 0);
+    const rateVal = Number(r.rate) || 0;
+    const amtVal = Number(r.amount) || 0;
+    const mu = String(r.main_unit || 'kg').toLowerCase();
 
     const vals = {
-      name: r.name,
-      pcs: String(r.pcs),
-      wpp: r.weight_per_pc ? r.weight_per_pc.toFixed(2) + ' kg' : '—',
-      weight: r.weight ? r.weight.toFixed(2) + ' kg' : '—',
-      rate: showRates ? money(r.rate) : '',
-      amount: showRates ? money(r.amount) : '',
+      sno: String(pr.idx),
+      pcs: pcsNum ? String(pcsNum) : '—',
+      weight: wtNum > 0 ? estFmtNum(wtNum, 2) : '—',
+      wpp: wppNum > 0 ? estFmtNum(wppNum, 3) : 'N/A',
+      rate: showRates ? (mu === 'pcs' ? `${rateVal}/pc` : String(rateVal)) : '',
+      amount: showRates ? estFmtNum(amtVal, 0) : '',
     };
 
-    // item name can wrap onto several lines
-    ctx.font = estFont(17, 500);
-    ctx.fillStyle = C.ink;
+    // Centered single-line baseline vertically aligned to first line of item text
+    const textY = ry + rowPadY + 18;
+
+    // DETAILS column (left-aligned wrapped text)
     ctx.textAlign = 'left';
-    const words = String(r.name || '').split(/\s+/);
-    const lines = [];
-    let cur = '';
-    for (const w of words) {
-      const t = cur ? cur + ' ' + w : w;
-      if (ctx.measureText(t).width > nameMax && cur) { lines.push(cur); cur = w; }
-      else cur = t;
+    ctx.font = estFont(17, 400);
+    ctx.fillStyle = BLACK;
+    pr.lines.forEach((ln, li) => {
+      ctx.fillText(ln, colX[nameColIdx] + 10, textY + li * lineH);
+    });
+    if (pr.noteLines.length) {
+      ctx.font = estFont(13.5, 400);
+      ctx.fillStyle = MUTED_NOTE;
+      const nyStart = textY + pr.lines.length * lineH + 2;
+      pr.noteLines.forEach((nln, ni) => {
+        ctx.fillText(nln, colX[nameColIdx] + 10, nyStart + ni * 18);
+      });
     }
-    if (cur) lines.push(cur);
-    lines.forEach((ln, i) => {
-      ctx.fillText(ln, colX[0], y + rowPadY + 17 + i * lineH);
-    });
 
-    cols.forEach((c, i) => {
+    // Numeric / centered columns
+    ctx.font = estFont(17, 400);
+    ctx.fillStyle = BLACK;
+    cols.forEach((c, ci) => {
       if (c.key === 'name') return;
-      ctx.textAlign = c.align;
-      if (c.key === 'amount') {
-        ctx.font = estFont(17, 600);
-        ctx.fillStyle = C.ink;
-      } else if (c.key === 'pcs') {
-        ctx.font = estFont(17, 500);
-        ctx.fillStyle = C.inkSoft;
-      } else {
-        ctx.font = estFont(16);
-        ctx.fillStyle = C.inkSoft;
-      }
-      ctx.fillText(vals[c.key], cellRight(i), y + rowPadY + 17);
+      ctx.textAlign = 'center';
+      ctx.fillText(vals[c.key] || '', colX[ci] + c.w / 2, textY);
     });
 
-    ctx.fillStyle = C.line;
-    ctx.fillRect(pad, y + rh - 1, innerW, 1);
-    y += rh;
-    idx++;
+    ry += pr.h;
   }
 
-  if (!data.rows.length) {
-    ctx.font = estFont(17);
-    ctx.fillStyle = C.muted;
-    ctx.textAlign = 'left';
-    ctx.fillText('No items yet.', pad, y + 34);
-    y += 68;
-  }
-
-  // ---- totals ----
-  y += 22;
-  const boxX = showRates ? EST_W - pad - 400 : pad;
-  const boxW = showRates ? 400 : innerW;
-  ctx.fillStyle = C.navySoft;
-  ctx.fillRect(boxX, y, boxW, totalBoxH);
-
-  ctx.textAlign = 'left';
-  ctx.font = estFont(13, 600);
-  ctx.fillStyle = C.muted;
-  ctx.fillText('TOTAL WEIGHT', boxX + 22, y + 32);
-  ctx.font = estFont(21, 600);
-  ctx.fillStyle = C.ink;
-  ctx.fillText(kg(data.totalWeight, 2), boxX + 22, y + 62);
-
-  ctx.font = estFont(13, 600);
-  ctx.fillStyle = C.muted;
-  ctx.fillText(`${data.totalPcs} pcs · ${data.rows.length} item${data.rows.length === 1 ? '' : 's'}`, boxX + 22, y + 88);
-
+  // ---- Total cell directly below AMOUNT column ----
   if (showRates) {
-    ctx.textAlign = 'right';
-    ctx.font = estFont(13, 600);
-    ctx.fillStyle = C.muted;
-    ctx.fillText(data.isEstimate ? 'ESTIMATED AMOUNT' : 'TOTAL AMOUNT', boxX + boxW - 22, y + 32);
-    ctx.font = estFont(31, 700);
-    ctx.fillStyle = C.green;
-    ctx.fillText(money(data.totalAmount), boxX + boxW - 22, y + 68);
-    ctx.font = estFont(12);
-    ctx.fillStyle = C.muted;
-    ctx.fillText(`Avg ${money(data.totalWeight > 0 ? data.totalAmount / data.totalWeight : 0)}/kg`, boxX + boxW - 22, y + 88);
+    const amtCol = cols[cols.length - 1];
+    const amtX = colX[cols.length - 1];
+    ctx.textAlign = 'center';
+    ctx.fillStyle = BLACK;
+    ctx.font = estFont(19, 500);
+    ctx.fillText(estFmtNum(data.totalAmount || 0, 0), amtX + amtCol.w / 2, tableBottom + 33);
+    ctx.fillRect(amtX, tableBottom + totalRowH, amtCol.w, 1.5);
   }
-  y += totalBoxH;
 
-  // ---- note ----
+  // Order note (if any) shown cleanly on left under the table
   if (data.note) {
-    y += 18;
     ctx.textAlign = 'left';
-    ctx.font = estFont(13, 700);
-    ctx.fillStyle = C.muted;
-    ctx.fillText('NOTE', pad, y + 14);
-    ctx.font = estFont(15);
-    ctx.fillStyle = C.inkSoft;
-    ctx.fillText(estFitText(ctx, data.note, innerW), pad, y + 36);
-    y += noteH;
+    ctx.fillStyle = MUTED_NOTE;
+    ctx.font = estFont(14, 400);
+    ctx.fillText(estFitText(ctx, `Note: ${data.note}`, innerW * 0.72), padX + 4, tableBottom + 30);
   }
 
-  // ---- footer ----
-  y += 26;
-  ctx.fillStyle = C.line;
-  ctx.fillRect(pad, y, innerW, 1);
-  y += 26;
-
+  // ---- Bottom Footer: Terms & Conditions (Left) + UPI ID & Dynamic QR (Right) ----
+  const footY = tableBottom + totalRowH + footTopGap;
   ctx.textAlign = 'left';
-  ctx.font = estFont(12.5);
-  ctx.fillStyle = C.muted;
-  const line1 = data.isEstimate
-    ? 'Estimate only. The final bill uses the actual scale weight at the time of delivery.'
-    : 'Weight shown is the actual scale weight recorded at dispatch.';
-  ctx.fillText(line1, pad, y);
-  y += 19;
-  ctx.font = estFont(12);
-  ctx.fillStyle = '#8fa3b8';
-  ctx.fillText('Prices change with the daily steel rate. Please confirm before dispatch.', pad, y);
+  ctx.fillStyle = BLACK;
+  ctx.font = estFont(18, 500);
+  ctx.fillText('Terms & Conditions', padX + 6, footY);
 
-  ctx.textAlign = 'right';
-  ctx.font = estFont(12, 600);
-  ctx.fillStyle = C.navy;
-  ctx.fillText('PRIME STEEL', EST_W - pad, y);
+  const terms = [
+    '● All prices are inclusive of applicable taxes',
+    '● Items once accepted at delivery are non-returnable.',
+    '● Cheque payments are subject to clearance',
+    '● Material will be dispatched only after full payment',
+    '● Modes of Payment: Cash / UPI / Bank Transfer',
+  ];
+  ctx.font = estFont(17, 400);
+  ctx.fillStyle = INK;
+  terms.forEach((line, i) => {
+    ctx.fillText(line, padX + 6, footY + 46 + i * 28);
+  });
 
-  if (data.worker) {
-    ctx.textAlign = 'left';
-    ctx.font = estFont(11.5);
-    ctx.fillStyle = '#a3b3c4';
-    ctx.fillText(`Taken by ${data.worker}`, pad, y + 18);
+  // Right-side UPI Label + Dynamic QR centered under AMOUNT column
+  const qrColX = showRates ? colX[cols.length - 1] : (EST_W - padX - 210);
+  const qrColW = showRates ? cols[cols.length - 1].w : 210;
+  const qrCx = qrColX + qrColW / 2;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = BLACK;
+  ctx.font = estFont(17.5, 400);
+  ctx.fillText('UPI: 11122257', qrCx, footY + 8);
+
+  const qrSize = 180;
+  const qrX = Math.round(qrCx - qrSize / 2);
+  const qrY = footY + 24;
+  if (typeof drawQrCanvas === 'function') {
+    drawQrCanvas(ctx, buildUpiUri(data), qrX, qrY, qrSize, 1);
   }
 
   return canvas;

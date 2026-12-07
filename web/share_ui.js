@@ -42,6 +42,14 @@ function openShareSheet(data) {
       <button class="btn btn-success btn-lg btn-block" id="sendFileBtn">
         ${icon('whatsapp', 'i i-sm')} Send <span id="fmtWord">PDF</span> on WhatsApp
       </button>
+      <div class="row" style="gap:9px">
+        <button class="btn btn-primary" id="printBillBtn" style="flex:1">
+          ${icon('printer', 'i i-sm')} Print (A5 on A4)
+        </button>
+        <button class="btn btn-soft" id="savePrintPdfBtn" style="flex:1">
+          ${icon('download', 'i i-sm')} Print PDF
+        </button>
+      </div>
       <button class="btn btn-block btn-soft" id="waTextBtn">
         ${icon('whatsapp', 'i i-sm')} Send text only
       </button>
@@ -52,9 +60,8 @@ function openShareSheet(data) {
     </div>
 
     <div class="tiny" style="color:#94a3b8;margin-top:12px;line-height:1.45">
-      The file is saved to your phone and the chat opens with the number filled —
-      tap the paperclip once and pick the file. No browser can push a file into a
-      WhatsApp chat for you; that one tap is a WhatsApp rule, not a missing feature.
+      Printing uses A4 paper in Landscape (prints on the top/right A5 half and leaves the other half blank).
+      On phone print preview, keep Paper size: A4 &amp; Orientation: Landscape.
     </div>
   `;
 
@@ -121,6 +128,24 @@ function openShareSheet(data) {
       } finally {
         btn.disabled = false;
         btn.innerHTML = label;
+      }
+    });
+
+    $('#printBillBtn', node).addEventListener('click', async () => {
+      try {
+        await printEstimate(data);
+      } catch (err) {
+        toast(err.message || 'Could not open print preview', 'error');
+      }
+    });
+
+    $('#savePrintPdfBtn', node).addEventListener('click', async () => {
+      try {
+        const built = await buildEstimatePdf(data, { a5OnA4: true });
+        downloadBlob(built.blob, built.name);
+        toast(`Saved ${built.name} (A5 on A4 Landscape)`, 'success');
+      } catch (err) {
+        toast(err.message || 'Could not build print PDF', 'error');
       }
     });
 
