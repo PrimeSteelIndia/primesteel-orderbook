@@ -195,7 +195,7 @@ function setPrintPageRule(isPortrait) {
     st.id = 'psPrintPageRule';
     document.head.appendChild(st);
   }
-  const size = isPortrait ? 'A4 portrait' : 'A4 landscape';
+  const size = isPortrait ? 'portrait' : 'A4 landscape';
   st.textContent = `@page { size: ${size}; margin: 0mm !important; @top-left { content: none; } @top-center { content: none; } @top-right { content: none; } @bottom-left { content: none; } @bottom-center { content: none; } @bottom-right { content: none; } }`;
 }
 
